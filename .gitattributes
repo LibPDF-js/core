@@ -1,0 +1,2 @@
+# PDF fixtures must keep their exact bytes; line-ending conversion corrupts their xref offsets.
+*.pdf binary
