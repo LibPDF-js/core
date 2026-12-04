@@ -9,6 +9,7 @@ import { PdfDict } from "#src/objects/pdf-dict";
 import { PdfName } from "#src/objects/pdf-name";
 import { PdfNumber } from "#src/objects/pdf-number";
 import { PdfRef } from "#src/objects/pdf-ref";
+import { PdfStream } from "#src/objects/pdf-stream";
 import { describe, expect, it } from "vitest";
 
 import type { PDFLinkAnnotation } from "./link";
@@ -519,6 +520,38 @@ describe("PDFAnnotations", () => {
         expect(color.green).toBe(1);
         expect(color.blue).toBe(0);
       }
+    });
+
+    it("sets an appearance stream when the annotation has no /AP yet", async () => {
+      const pdf = PDF.create();
+      const page = pdf.addPage();
+
+      const highlight = page.addHighlightAnnotation({
+        rect: { x: 100, y: 700, width: 200, height: 14 },
+      });
+
+      expect(highlight.hasNormalAppearance()).toBe(false);
+
+      const stream = new PdfStream(PdfDict.of({ Subtype: PdfName.of("Form") }));
+      highlight.setNormalAppearance(stream);
+      highlight.setRolloverAppearance(stream);
+
+      expect(highlight.getNormalAppearance()).toBe(stream);
+      expect(highlight.getRolloverAppearance()).toBe(stream);
+      expect(highlight.isModified).toBe(true);
+    });
+
+    it("reads Rect normalized when stored with swapped corners", async () => {
+      const pdf = PDF.create();
+      const page = pdf.addPage();
+
+      const highlight = page.addHighlightAnnotation({
+        rect: { x: 100, y: 700, width: 200, height: 14 },
+      });
+
+      highlight.dict.set("Rect", new PdfArray([300, 714, 100, 700].map(n => PdfNumber.of(n))));
+
+      expect(highlight.rect).toEqual({ x: 100, y: 700, width: 200, height: 14 });
     });
   });
 

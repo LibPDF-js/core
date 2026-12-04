@@ -61,3 +61,6 @@ tmp/
 # opencode tooling lockfiles (machine-local)
 .opencode/package-lock.json
 .opencode/node_modules/
+
+# private files and fixtures
+/private/

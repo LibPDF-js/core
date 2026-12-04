@@ -15,6 +15,7 @@
  */
 
 import type { PDF } from "#src/api/pdf";
+import { getInheritedPageAttribute, INHERITABLE_PAGE_ATTRS } from "#src/document/page-attributes";
 import type { FilterSpec } from "#src/filters/filter";
 import { FilterPipeline } from "#src/filters/filter-pipeline";
 import { PdfArray } from "#src/objects/pdf-array";
@@ -38,9 +39,6 @@ export interface ObjectCopierOptions {
   /** Include structure tree references (default: false) */
   includeStructure?: boolean;
 }
-
-/** Inheritable page attributes per PDF spec */
-const INHERITABLE_PAGE_ATTRS = ["Resources", "MediaBox", "CropBox", "Rotate"] as const;
 
 /**
  * Copies objects from one PDF document to another.
@@ -96,7 +94,9 @@ export class ObjectCopier {
     // Flatten inherited attributes
     for (const key of INHERITABLE_PAGE_ATTRS) {
       if (!cloned.has(key)) {
-        const inherited = this.getInheritedAttribute(srcPage, key);
+        const inherited = getInheritedPageAttribute(srcPage, key, ref =>
+          this.source.getObject(ref),
+        );
 
         if (inherited) {
           // Deep copy the inherited value
@@ -462,40 +462,5 @@ export class ObjectCopier {
       name,
       params: params[i],
     }));
-  }
-
-  /**
-   * Walk up the page tree to find an inherited attribute.
-   */
-  private getInheritedAttribute(page: PdfDict, key: string): PdfObject | null {
-    let current: PdfDict | null = page;
-    const visited = new Set<string>();
-
-    while (current) {
-      const value = current.get(key);
-
-      if (value) {
-        return value;
-      }
-
-      const parentRef = current.getRef("Parent");
-
-      if (!parentRef) {
-        break;
-      }
-
-      const refKey = `${parentRef.objectNumber}:${parentRef.generation}`;
-
-      if (visited.has(refKey)) {
-        break;
-      }
-
-      visited.add(refKey);
-
-      const parent = this.source.getObject(parentRef);
-      current = parent instanceof PdfDict ? parent : null;
-    }
-
-    return null;
   }
 }
