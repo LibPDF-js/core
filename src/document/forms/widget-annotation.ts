@@ -7,10 +7,10 @@
  * PDF Reference: Section 12.5.6.19 "Widget Annotations"
  */
 
+import { parseRect, type RectCorners } from "#src/helpers/rect";
 import type { PdfArray } from "#src/objects/pdf-array.ts";
 import { PdfDict } from "#src/objects/pdf-dict";
 import { PdfName } from "#src/objects/pdf-name";
-import { PdfNumber } from "#src/objects/pdf-number";
 import { PdfRef } from "#src/objects/pdf-ref";
 import { PdfStream } from "#src/objects/pdf-stream";
 
@@ -61,38 +61,30 @@ export class WidgetAnnotation {
   }
 
   /**
-   * Annotation rectangle [x1, y1, x2, y2] in default user space.
+   * Annotation rectangle [llx, lly, urx, ury] in default user space.
    */
-  get rect(): [number, number, number, number] {
-    const arr = this.dict.getArray("Rect");
+  get rect(): RectCorners {
+    const resolve = this.registry.resolve.bind(this.registry);
 
-    if (!arr || arr.length < 4) {
-      return [0, 0, 0, 0];
-    }
-
-    const [x1, y1, x2, y2] = arr
-      .toArray()
-      .map(item => (item instanceof PdfNumber ? item.value : 0));
-
-    return [x1 ?? 0, y1 ?? 0, x2 ?? 0, y2 ?? 0];
+    return parseRect(this.dict.get("Rect", resolve), resolve) ?? [0, 0, 0, 0];
   }
 
   /**
    * Widget width in points.
    */
   get width(): number {
-    const [x1, , x2] = this.rect;
+    const [llx, , urx] = this.rect;
 
-    return Math.abs(x2 - x1);
+    return urx - llx;
   }
 
   /**
    * Widget height in points.
    */
   get height(): number {
-    const [, y1, , y2] = this.rect;
+    const [, lly, , ury] = this.rect;
 
-    return Math.abs(y2 - y1);
+    return ury - lly;
   }
 
   /**
