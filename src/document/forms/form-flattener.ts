@@ -31,7 +31,7 @@ import { PdfStream } from "#src/objects/pdf-stream";
 
 import { calculateAppearancePlacement, isVisibleAppearance } from "../appearance-placement";
 import type { ObjectRegistry } from "../object-registry";
-import { getOrCreatePageResources } from "../page-attributes";
+import { addResource, getOrCreatePageResources } from "../page-attributes";
 import { removeAnnotationsFromStructTree } from "../struct-tree";
 import { SignatureField, type TerminalField } from "./fields";
 import type { FormFont } from "./form-font";
@@ -311,17 +311,9 @@ export class FormFlattener {
     const resolve = this.registry.resolve.bind(this.registry);
     const resources = getOrCreatePageResources(pageDict, resolve);
 
-    let xObjects = resources.getDict("XObject", resolve);
-
-    if (!xObjects) {
-      xObjects = new PdfDict();
-      resources.set("XObject", xObjects);
-    }
-
     // Build flattening content stream
     const content = new ContentStreamBuilder();
     const widgetRefs = new Set<string>();
-    let xObjectIndex = 0;
     let hasVisibleWidgets = false;
 
     for (const widget of widgets) {
@@ -358,10 +350,16 @@ export class FormFlattener {
       // rendering failures in some viewers (e.g., Adobe Reader)
       this.normalizeAppearanceStream(appearance);
 
-      // Add appearance as XObject
-      const xObjectName = `FlatField${xObjectIndex++}`;
-      const appearanceRef = this.registry.register(appearance);
-      xObjects.set(xObjectName, appearanceRef);
+      // register() always allocates a new object; reuse the stream's ref so
+      // we don't write a copy of it.
+      const appearanceRef = this.registry.getRef(appearance) ?? this.registry.register(appearance);
+      const xObjectName = addResource({
+        resources,
+        category: "XObject",
+        ref: appearanceRef,
+        prefix: "FlatField",
+        resolve,
+      });
 
       // Calculate transformation matrix
       const matrix = calculateAppearancePlacement(widget.rect, appearance, resolve);

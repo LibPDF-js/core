@@ -67,9 +67,12 @@ import {
 import { TerminalField } from "#src/document/forms/fields/base";
 import type { WidgetAnnotation } from "#src/document/forms/widget-annotation";
 import {
+  addResource,
   findInheritedPageAttribute,
   getInheritedPageResources,
   getOrCreatePageResources,
+  uniqueResourceName,
+  type ResourceCategory,
 } from "#src/document/page-attributes";
 import {
   drawCircleOps,
@@ -420,7 +423,8 @@ export class PDFPage {
    * Get the page's Resources dictionary, for adding entries.
    *
    * Inherited resources are copied onto this page first; if there are none,
-   * an empty dict is created.
+   * an empty dict is created. The dictionary may be shared with other pages,
+   * so never replace existing entries.
    */
   getResources(): PdfDict {
     return getOrCreatePageResources(this.dict, this.ctx.resolve.bind(this.ctx));
@@ -2357,34 +2361,13 @@ export class PDFPage {
    * Returns the name assigned to the XObject.
    */
   private addXObjectResource(ref: PdfRef): string {
-    const resources = this.getResources();
-    let xobjects = resources.get("XObject", this.ctx.resolve.bind(this.ctx));
-
-    if (!(xobjects instanceof PdfDict)) {
-      xobjects = new PdfDict();
-      resources.set("XObject", xobjects);
-    }
-
-    // Generate unique name
-    const name = this.generateUniqueName(xobjects, "Fm");
-    xobjects.set(name, ref);
-
-    return name;
-  }
-
-  /**
-   * Generate a unique name not already in the dictionary.
-   */
-  private generateUniqueName(dict: PdfDict, prefix: string): string {
-    let counter = 0;
-    let name = `${prefix}${counter}`;
-
-    while (dict.has(name)) {
-      counter++;
-      name = `${prefix}${counter}`;
-    }
-
-    return name;
+    return addResource({
+      resources: this.getResources(),
+      category: "XObject",
+      ref,
+      prefix: "Fm",
+      resolve: this.ctx.resolve.bind(this.ctx),
+    });
   }
 
   /**
@@ -2397,7 +2380,7 @@ export class PDFPage {
    * @param prefix - The name prefix (e.g., "F", "Im", "Sh")
    * @returns The resource name for use in operators
    */
-  private registerResource(ref: PdfRef, resourceType: string, prefix: string): string {
+  private registerResource(ref: PdfRef, resourceType: ResourceCategory, prefix: string): string {
     // Check cache for deduplication
     const cachedName = this._resourceCache.get(ref);
 
@@ -2405,30 +2388,14 @@ export class PDFPage {
       return cachedName;
     }
 
-    // Get or create the resource subdictionary
-    const resources = this.getResources();
-    let subdict = resources.get(resourceType, this.ctx.resolve.bind(this.ctx));
+    const name = addResource({
+      resources: this.getResources(),
+      category: resourceType,
+      ref,
+      prefix,
+      resolve: this.ctx.resolve.bind(this.ctx),
+    });
 
-    if (!(subdict instanceof PdfDict)) {
-      subdict = new PdfDict();
-      resources.set(resourceType, subdict);
-    }
-
-    // Check if this exact ref is already registered
-    for (const [existingName, value] of subdict) {
-      if (
-        value instanceof PdfRef &&
-        value.objectNumber === ref.objectNumber &&
-        value.generation === ref.generation
-      ) {
-        this._resourceCache.set(ref, existingName.value);
-        return existingName.value;
-      }
-    }
-
-    // Generate unique name and register
-    const name = this.generateUniqueName(subdict, prefix);
-    subdict.set(name, ref);
     this._resourceCache.set(ref, name);
 
     return name;
@@ -2723,7 +2690,7 @@ export class PDFPage {
             BaseFont: PdfName.of(font),
           });
 
-      const fontName = this.generateUniqueName(fonts, "F");
+      const fontName = uniqueResourceName(fonts, "F");
       fonts.set(fontName, fontDict);
 
       return fontName;
@@ -2745,7 +2712,7 @@ export class PDFPage {
       }
 
       // Add font reference to page resources
-      const fontName = this.generateUniqueName(fonts, "F");
+      const fontName = uniqueResourceName(fonts, "F");
       fonts.set(fontName, fontRef);
 
       return fontName;

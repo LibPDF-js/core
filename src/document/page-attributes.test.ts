@@ -8,11 +8,13 @@ import { PdfRef } from "#src/objects/pdf-ref";
 import { describe, expect, it } from "vitest";
 
 import {
+  addResource,
   findInheritedPageAttribute,
   getInheritedPageAttribute,
   getInheritedPageResources,
   getOrCreatePageResources,
   pageTreeAncestry,
+  uniqueResourceName,
 } from "./page-attributes";
 
 function buildTree() {
@@ -188,5 +190,78 @@ describe("getOrCreatePageResources", () => {
 
     expect(resources).toBeInstanceOf(PdfDict);
     expect(page.get("Resources")).toBe(resources);
+  });
+});
+
+describe("uniqueResourceName", () => {
+  it("returns the first free name, filling gaps", () => {
+    const dict = PdfDict.of({ Fm0: PdfRef.of(1), Fm1: PdfRef.of(2), Fm3: PdfRef.of(3) });
+
+    expect(uniqueResourceName(dict, "Fm")).toBe("Fm2");
+  });
+});
+
+describe("addResource", () => {
+  const noRefs = () => null;
+
+  it("adds under an unused name without touching existing entries", () => {
+    const xobjects = PdfDict.of({ FlatField0: PdfRef.of(50) });
+    const resources = PdfDict.of({ XObject: xobjects });
+
+    const name = addResource({
+      resources,
+      category: "XObject",
+      ref: PdfRef.of(51),
+      prefix: "FlatField",
+      resolve: noRefs,
+    });
+
+    expect(name).toBe("FlatField1");
+    expect(xobjects.get("FlatField0")).toEqual(PdfRef.of(50));
+    expect(xobjects.get("FlatField1")).toEqual(PdfRef.of(51));
+  });
+
+  it("reuses the name of an already registered ref", () => {
+    const resources = PdfDict.of({ XObject: PdfDict.of({ Im7: PdfRef.of(50) }) });
+
+    expect(
+      addResource({
+        resources,
+        category: "XObject",
+        ref: PdfRef.of(50),
+        prefix: "Fm",
+        resolve: noRefs,
+      }),
+    ).toBe("Im7");
+  });
+
+  it("adds into an indirect category dict instead of replacing it", () => {
+    const { resolve, objects } = buildTree();
+    const xobjectsRef = PdfRef.of(71);
+    const xobjects = PdfDict.of({ Fm0: PdfRef.of(50) });
+    objects.set(xobjectsRef, xobjects);
+    const resources = PdfDict.of({ XObject: xobjectsRef });
+
+    expect(
+      addResource({ resources, category: "XObject", ref: PdfRef.of(51), prefix: "Fm", resolve }),
+    ).toBe("Fm1");
+    expect(xobjects.get("Fm1")).toEqual(PdfRef.of(51));
+    expect(resources.get("XObject")).toBe(xobjectsRef);
+  });
+
+  it("creates the category when missing or malformed", () => {
+    const resources = PdfDict.of({ XObject: PdfName.of("Bogus") });
+
+    addResource({
+      resources,
+      category: "XObject",
+      ref: PdfRef.of(50),
+      prefix: "Fm",
+      resolve: noRefs,
+    });
+    addResource({ resources, category: "Font", ref: PdfRef.of(60), prefix: "F", resolve: noRefs });
+
+    expect(resources.getDict("XObject")?.get("Fm0")).toEqual(PdfRef.of(50));
+    expect(resources.getDict("Font")?.get("F0")).toEqual(PdfRef.of(60));
   });
 });
