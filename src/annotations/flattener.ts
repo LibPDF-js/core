@@ -20,7 +20,7 @@ import {
   isVisibleAppearance,
 } from "#src/document/appearance-placement";
 import type { ObjectRegistry } from "#src/document/object-registry";
-import { getOrCreatePageResources } from "#src/document/page-attributes";
+import { addResource, getOrCreatePageResources } from "#src/document/page-attributes";
 import {
   concatMatrix,
   drawXObject,
@@ -93,18 +93,10 @@ export class AnnotationFlattener {
 
     const resources = getOrCreatePageResources(pageDict, resolve);
 
-    let xObjects = resources.get("XObject", resolve);
-
-    if (!(xObjects instanceof PdfDict)) {
-      xObjects = new PdfDict();
-      resources.set("XObject", xObjects);
-    }
-
     // Build flattening content stream
     const content = new ContentStreamBuilder();
     const refsToRemove = new Set<string>();
 
-    let xObjectIndex = 0;
     let flattenedCount = 0;
 
     // Process each annotation
@@ -223,14 +215,14 @@ export class AnnotationFlattener {
       this.normalizeAppearanceStream(appearance);
 
       // Add appearance as XObject - reuse existing ref if already registered
-      const xObjectName = `FlatAnnot${xObjectIndex++}`;
-      let appearanceRef = this.registry.getRef(appearance);
-
-      if (!appearanceRef) {
-        appearanceRef = this.registry.register(appearance);
-      }
-
-      xObjects.set(xObjectName, appearanceRef);
+      const appearanceRef = this.registry.getRef(appearance) ?? this.registry.register(appearance);
+      const xObjectName = addResource({
+        resources,
+        category: "XObject",
+        ref: appearanceRef,
+        prefix: "FlatAnnot",
+        resolve,
+      });
 
       const rect = parseRect(annotDict.get("Rect", resolve), resolve) ?? [0, 0, 1, 1];
       const matrix = calculateAppearancePlacement(rect, appearance, resolve);
