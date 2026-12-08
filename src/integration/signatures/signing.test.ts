@@ -101,6 +101,26 @@ describe("signing integration", { timeout: NETWORK_TEST_TIMEOUT }, () => {
       expect(pdfStr).toContain("/M (D:20250105120000Z)");
     });
 
+    it("escapes the metadata text once", async () => {
+      const pdfBytes = await loadFixture("basic", "rot0.pdf");
+      const pdf = await PDF.load(pdfBytes);
+      const signer = await loadTestSigner();
+
+      const { bytes } = await pdf.sign({
+        signer,
+        reason: "a (b) \\ c",
+        location: "(x)",
+        contactInfo: "(y)",
+      });
+
+      const pdfStr = new TextDecoder().decode(bytes);
+
+      // The text `a (b) \ c` as a literal string: one backslash before each delimiter.
+      expect(pdfStr).toContain("/Reason (a \\(b\\) \\\\ c)");
+      expect(pdfStr).toContain("/Location (\\(x\\))");
+      expect(pdfStr).toContain("/ContactInfo (\\(y\\))");
+    });
+
     it("forwards signingTime into the CMS for adbe.pkcs7.detached", async () => {
       const pdfBytes = await loadFixture("basic", "rot0.pdf");
       const pdf = await PDF.load(pdfBytes);
