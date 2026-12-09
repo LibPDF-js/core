@@ -1,3 +1,4 @@
+import { loadFixture } from "#src/test-utils";
 import { describe, expect, it } from "vitest";
 
 import { isJpeg, parseJpegHeader } from "./jpeg";
@@ -81,6 +82,14 @@ describe("parseJpegHeader", () => {
     const info = parseJpegHeader(jpeg);
 
     expect(info.colorSpace).toBe("DeviceCMYK");
+    expect(info.invertCmyk).toBe(false);
+  });
+
+  it("flags Adobe CMYK as inverted", async () => {
+    const info = parseJpegHeader(await loadFixture("images", "red-cmyk.jpg"));
+
+    expect(info.colorSpace).toBe("DeviceCMYK");
+    expect(info.invertCmyk).toBe(true);
   });
 
   it("throws for invalid JPEG", () => {
