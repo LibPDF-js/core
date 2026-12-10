@@ -17,6 +17,8 @@ export interface JpegInfo {
   colorSpace: "DeviceGray" | "DeviceRGB" | "DeviceCMYK";
   /** Bits per color component (typically 8) */
   bitsPerComponent: number;
+  /** CMYK samples are stored inverted (Adobe APP14 marker present) */
+  invertCmyk: boolean;
 }
 
 // JPEG markers
@@ -34,6 +36,7 @@ const MARKER_SOF11 = 0xcb; // Lossless, arithmetic coding
 const MARKER_SOF13 = 0xcd; // Differential sequential DCT, arithmetic coding
 const MARKER_SOF14 = 0xce; // Differential progressive DCT, arithmetic coding
 const MARKER_SOF15 = 0xcf; // Differential lossless, arithmetic coding
+const MARKER_APP14 = 0xee; // Adobe
 
 /**
  * Check if a byte is a Start of Frame (SOF) marker.
@@ -74,6 +77,7 @@ export function parseJpegHeader(bytes: Uint8Array): JpegInfo {
   }
 
   let offset = 2;
+  let hasAdobeMarker = false;
 
   while (offset < bytes.length - 1) {
     // Find next marker
@@ -129,6 +133,7 @@ export function parseJpegHeader(bytes: Uint8Array): JpegInfo {
         height,
         colorSpace,
         bitsPerComponent,
+        invertCmyk: hasAdobeMarker && numComponents === 4,
       };
     }
 
@@ -151,6 +156,13 @@ export function parseJpegHeader(bytes: Uint8Array): JpegInfo {
       throw new Error(
         `Invalid JPEG: segment length ${segmentLength} is too small at offset ${offset}`,
       );
+    }
+
+    if (
+      marker === MARKER_APP14 &&
+      String.fromCharCode(...bytes.subarray(offset + 2, offset + 7)) === "Adobe"
+    ) {
+      hasAdobeMarker = true;
     }
 
     offset += segmentLength;
