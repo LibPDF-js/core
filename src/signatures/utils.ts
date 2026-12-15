@@ -10,27 +10,6 @@ import { OID_SIGNED_DATA, OID_TIMESTAMP_TOKEN } from "./oids";
 import type { DigestAlgorithm } from "./types";
 
 // ─────────────────────────────────────────────────────────────────────────────
-// String Escaping
-// ─────────────────────────────────────────────────────────────────────────────
-
-/**
- * Escape special characters in PDF literal string.
- *
- * PDF strings use backslash escapes for special characters.
- *
- * @param str - String to escape
- * @returns Escaped string safe for PDF literal strings
- */
-export function escapePdfString(str: string): string {
-  return str
-    .replace(/\\/g, "\\\\")
-    .replace(/\(/g, "\\(")
-    .replace(/\)/g, "\\)")
-    .replace(/\r/g, "\\r")
-    .replace(/\n/g, "\\n");
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
 // Hashing
 // ─────────────────────────────────────────────────────────────────────────────
 
