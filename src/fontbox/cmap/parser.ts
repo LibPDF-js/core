@@ -467,15 +467,73 @@ class CMapParser {
   private readString(): string {
     this.position++; // skip (
     let result = "";
+    let depth = 1;
 
-    while (this.position < this.data.length && this.data[this.position] !== 0x29) {
-      result += String.fromCharCode(this.data[this.position]);
-      this.position++;
+    while (this.position < this.data.length) {
+      const ch = this.data[this.position++];
+
+      if (ch === 0x28) {
+        // (
+        depth++;
+      } else if (ch === 0x29) {
+        // )
+        depth--;
+
+        if (depth === 0) {
+          break;
+        }
+      } else if (ch === 0x5c) {
+        // \
+        result += this.readStringEscape();
+
+        continue;
+      }
+
+      result += String.fromCharCode(ch);
     }
 
-    this.position++; // skip )
-
     return result;
+  }
+
+  private readStringEscape(): string {
+    if (this.position >= this.data.length) {
+      return "";
+    }
+
+    const ch = this.data[this.position++];
+
+    switch (ch) {
+      case 0x6e: // n
+        return "\n";
+      case 0x72: // r
+        return "\r";
+      case 0x74: // t
+        return "\t";
+      case 0x62: // b
+        return "\b";
+      case 0x66: // f
+        return "\f";
+      case 0x0d: // \r
+        if (this.data[this.position] === 0x0a) {
+          this.position++;
+        }
+
+        return "";
+      case 0x0a: // \n
+        return "";
+    }
+
+    if (isOctalDigit(ch)) {
+      let code = ch - 0x30;
+
+      for (let i = 0; i < 2 && isOctalDigit(this.data[this.position]); i++) {
+        code = code * 8 + (this.data[this.position++] - 0x30);
+      }
+
+      return String.fromCharCode(code & 0xff);
+    }
+
+    return String.fromCharCode(ch);
   }
 
   private readEndDictOrHex(): Token {
@@ -607,7 +665,9 @@ class CMapParser {
   }
 
   private readOperator(): Operator {
-    let op = "";
+    // Consume the first byte unconditionally so a stray delimiter can't stall the parser.
+    let op = String.fromCharCode(this.data[this.position]);
+    this.position++;
 
     while (this.position < this.data.length) {
       const ch = this.data[this.position];
@@ -645,6 +705,10 @@ function isWhitespace(ch: number): boolean {
 
 function isDigit(ch: number): boolean {
   return ch >= 0x30 && ch <= 0x39;
+}
+
+function isOctalDigit(ch: number | undefined): ch is number {
+  return ch !== undefined && ch >= 0x30 && ch <= 0x37;
 }
 
 function isDelimiter(ch: number): boolean {
