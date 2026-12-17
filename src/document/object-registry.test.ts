@@ -40,6 +40,29 @@ describe("ObjectRegistry", () => {
 
       expect(registry.nextObjectNumber).toBe(250_000); // max key is 249999
     });
+
+    it("starts at the trailer /Size when it is above the max xref object number", () => {
+      // An xref stream may omit its own entry, which /Size still counts
+      const xref = new Map<number, XRefEntry>([
+        [1, { type: "uncompressed", offset: 100, generation: 0 }],
+        [3, { type: "uncompressed", offset: 150, generation: 0 }],
+      ]);
+
+      const registry = new ObjectRegistry(xref, 5);
+
+      expect(registry.nextObjectNumber).toBe(5);
+    });
+
+    it("ignores a trailer /Size below the max xref object number", () => {
+      const xref = new Map<number, XRefEntry>([
+        [1, { type: "uncompressed", offset: 100, generation: 0 }],
+        [5, { type: "uncompressed", offset: 200, generation: 0 }],
+      ]);
+
+      const registry = new ObjectRegistry(xref, 3);
+
+      expect(registry.nextObjectNumber).toBe(6);
+    });
   });
 
   describe("loaded objects", () => {
