@@ -2154,6 +2154,10 @@ export class PDF {
       bytes,
     );
 
+    if (info.invertCmyk) {
+      stream.set("Decode", PdfArray.of(...[1, 0, 1, 0, 1, 0, 1, 0].map(n => PdfNumber.of(n))));
+    }
+
     const ref = this.register(stream);
 
     return new PDFImage(ref, info.width, info.height);
