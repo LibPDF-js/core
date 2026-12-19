@@ -76,7 +76,7 @@ export abstract class SimpleEncoding implements FontEncoding {
     for (const char of text) {
       // biome-ignore lint/style/noNonNullAssertion: char will exist since it's a string
       const unicode = char.codePointAt(0)!;
-      const code = this.fromUnicode.get(unicode);
+      const code = this.getCode(unicode);
 
       if (code === undefined) {
         throw new Error(
