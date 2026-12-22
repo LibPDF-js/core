@@ -652,8 +652,6 @@ export class PDF {
 
     // Set default metadata for new documents
     pdf.setMetadata({
-      title: "Untitled",
-      author: "Unknown",
       creator: "@libpdf/core",
       producer: "@libpdf/core",
       creationDate: new Date(),
@@ -1034,14 +1032,7 @@ export class PDF {
     }
 
     // Create new Info dictionary
-    const infoDict = new PdfDict([
-      ["Title", PdfString.fromString("Untitled")],
-      ["Author", PdfString.fromString("Unknown")],
-      ["Creator", PdfString.fromString("@libpdf/core")],
-      ["Producer", PdfString.fromString("@libpdf/core")],
-      ["CreationDate", PdfString.fromString(formatPdfDate(new Date()))],
-      ["ModDate", PdfString.fromString(formatPdfDate(new Date()))],
-    ]);
+    const infoDict = new PdfDict();
 
     const newRef = this.ctx.registry.register(infoDict);
     this.ctx.info.trailer.set("Info", newRef);
