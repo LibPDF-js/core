@@ -349,7 +349,7 @@ function generateCombAppearance(
   const bgBorderOps = generateBackgroundAndBorder(width, height, bgColor, borderColor, borderWidth);
 
   const capHeight = metrics.capHeight * fontSize;
-  const y = (height - capHeight) / 2 + Math.abs(metrics.descent * fontSize);
+  const y = (height - capHeight) / 2;
 
   const content = ContentStreamBuilder.from([
     ...bgBorderOps,
