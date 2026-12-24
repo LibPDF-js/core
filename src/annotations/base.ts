@@ -9,6 +9,7 @@
 
 import type { ObjectRegistry } from "#src/document/object-registry";
 import { type Color, cmyk, colorToArray, grayscale, rgb } from "#src/helpers/colors";
+import { parseRect, rectToBounds } from "#src/helpers/rect";
 import { PdfArray } from "#src/objects/pdf-array";
 import { PdfDict } from "#src/objects/pdf-dict";
 import { PdfName } from "#src/objects/pdf-name";
@@ -87,22 +88,10 @@ export class PDFAnnotation {
    * Annotation rectangle in page coordinates.
    */
   get rect(): Rect {
-    const arr = this.dict.getArray("Rect", this.registry.resolve.bind(this.registry));
+    const resolve = this.registry.resolve.bind(this.registry);
+    const corners = parseRect(this.dict.get("Rect", resolve), resolve);
 
-    if (!arr || arr.length < 4) {
-      return { x: 0, y: 0, width: 0, height: 0 };
-    }
-
-    const [x1, y1, x2, y2] = arr
-      .toArray()
-      .map(item => (item instanceof PdfNumber ? item.value : 0));
-
-    return {
-      x: Math.min(x1 ?? 0, x2 ?? 0),
-      y: Math.min(y1 ?? 0, y2 ?? 0),
-      width: Math.abs((x2 ?? 0) - (x1 ?? 0)),
-      height: Math.abs((y2 ?? 0) - (y1 ?? 0)),
-    };
+    return corners ? rectToBounds(corners) : { x: 0, y: 0, width: 0, height: 0 };
   }
 
   /**
@@ -398,19 +387,14 @@ export class PDFAnnotation {
   private setAppearance(type: "N" | "R" | "D", stream: PdfStream): void {
     let ap = this.dict.getDict("AP", this.registry.resolve.bind(this.registry));
 
-    if (ap instanceof PdfDict) {
-      // Register the stream and store the reference
-      const streamRef = this.registry.register(stream);
-
-      ap.set(type, streamRef);
-
-      this.markModified();
-
-      return;
+    if (!ap) {
+      ap = new PdfDict();
+      this.dict.set("AP", ap);
     }
 
-    ap = new PdfDict();
-    this.dict.set("AP", ap);
+    ap.set(type, this.registry.register(stream));
+
+    this.markModified();
   }
 
   // ─────────────────────────────────────────────────────────────────────────────

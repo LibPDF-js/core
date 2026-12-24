@@ -16,7 +16,6 @@
  */
 
 import { ContentStreamBuilder } from "#src/content/content-stream";
-import { Matrix } from "#src/helpers/matrix";
 import {
   concatMatrix,
   drawXObject,
@@ -30,7 +29,9 @@ import { PdfNumber } from "#src/objects/pdf-number";
 import { PdfRef } from "#src/objects/pdf-ref";
 import { PdfStream } from "#src/objects/pdf-stream";
 
+import { calculateAppearancePlacement, isVisibleAppearance } from "../appearance-placement";
 import type { ObjectRegistry } from "../object-registry";
+import { addResource, getOrCreatePageResources } from "../page-attributes";
 import { removeAnnotationsFromStructTree } from "../struct-tree";
 import { SignatureField, type TerminalField } from "./fields";
 import type { FormFont } from "./form-font";
@@ -307,26 +308,12 @@ export class FormFlattener {
       return;
     }
 
-    // Get or create page resources
     const resolve = this.registry.resolve.bind(this.registry);
-    let resources = pageDict.getDict("Resources", resolve);
-
-    if (!resources) {
-      resources = new PdfDict();
-      pageDict.set("Resources", resources);
-    }
-
-    let xObjects = resources.getDict("XObject", resolve);
-
-    if (!xObjects) {
-      xObjects = new PdfDict();
-      resources.set("XObject", xObjects);
-    }
+    const resources = getOrCreatePageResources(pageDict, resolve);
 
     // Build flattening content stream
     const content = new ContentStreamBuilder();
     const widgetRefs = new Set<string>();
-    let xObjectIndex = 0;
     let hasVisibleWidgets = false;
 
     for (const widget of widgets) {
@@ -354,7 +341,7 @@ export class FormFlattener {
       }
 
       // Check appearance stream has valid BBox dimensions
-      if (!this.isVisibleAppearance(appearance)) {
+      if (!isVisibleAppearance(appearance, resolve)) {
         continue;
       }
 
@@ -363,13 +350,19 @@ export class FormFlattener {
       // rendering failures in some viewers (e.g., Adobe Reader)
       this.normalizeAppearanceStream(appearance);
 
-      // Add appearance as XObject
-      const xObjectName = `FlatField${xObjectIndex++}`;
-      const appearanceRef = this.registry.register(appearance);
-      xObjects.set(xObjectName, appearanceRef);
+      // register() always allocates a new object; reuse the stream's ref so
+      // we don't write a copy of it.
+      const appearanceRef = this.registry.getRef(appearance) ?? this.registry.register(appearance);
+      const xObjectName = addResource({
+        resources,
+        category: "XObject",
+        ref: appearanceRef,
+        prefix: "FlatField",
+        resolve,
+      });
 
       // Calculate transformation matrix
-      const matrix = this.calculateTransformMatrix(widget, appearance);
+      const matrix = calculateAppearancePlacement(widget.rect, appearance, resolve);
 
       // Add drawing operators
       content.add(
@@ -389,27 +382,6 @@ export class FormFlattener {
 
     // Remove widget annotations from page
     this.removeAnnotations(pageDict, widgetRefs);
-  }
-
-  /**
-   * Check if appearance stream has valid dimensions.
-   * Per PDFBox: BBox must exist and have width/height > 0.
-   */
-  private isVisibleAppearance(appearance: PdfStream): boolean {
-    const bbox = appearance.getArray("BBox", this.registry.resolve.bind(this.registry));
-
-    if (!bbox || bbox.length < 4) {
-      return false;
-    }
-
-    const [x1, y1, x2, y2] = bbox
-      .toArray()
-      .map(item => (item instanceof PdfNumber ? item.value : 0));
-
-    const width = Math.abs((x2 ?? 0) - (x1 ?? 0));
-    const height = Math.abs((y2 ?? 0) - (y1 ?? 0));
-
-    return width > 0 && height > 0;
   }
 
   /**
@@ -479,124 +451,6 @@ export class FormFlattener {
     }
 
     return items;
-  }
-
-  /**
-   * Calculate transformation matrix to position appearance in widget rect.
-   *
-   * This follows PDFBox's approach:
-   * 1. The appearance stream may have its own Matrix (handling rotation)
-   * 2. We transform the BBox by the appearance Matrix to get "real" bounds
-   * 3. We calculate a simple translate+scale to fit in the annotation rect
-   *
-   * Rotation is handled by the appearance stream's Matrix, NOT by this transform.
-   */
-  private calculateTransformMatrix(widget: WidgetAnnotation, appearance: PdfStream): Matrix {
-    // Widget rectangle on page
-    const [rx1, ry1, rx2, ry2] = widget.rect;
-    const rectWidth = rx2 - rx1;
-    const rectHeight = ry2 - ry1;
-
-    // Get the transformed appearance bounding box
-    // This accounts for any Matrix in the appearance stream
-    const transformedBBox = this.getTransformedAppearanceBBox(appearance);
-
-    // Calculate simple translate + scale (no rotation - that's in appearance Matrix)
-    const scaleX = transformedBBox.width !== 0 ? rectWidth / transformedBBox.width : 1;
-    const scaleY = transformedBBox.height !== 0 ? rectHeight / transformedBBox.height : 1;
-
-    // Translate to annotation position, accounting for BBox origin
-    const translateX = rx1 - transformedBBox.x * scaleX;
-    const translateY = ry1 - transformedBBox.y * scaleY;
-
-    return new Matrix(scaleX, 0, 0, scaleY, translateX, translateY);
-  }
-
-  /**
-   * Get the appearance BBox transformed by the appearance's Matrix.
-   *
-   * The appearance stream may have a Matrix that transforms its coordinate
-   * system (e.g., for rotation). We need to transform the BBox corners
-   * by this matrix to get the "real" bounding box.
-   */
-  private getTransformedAppearanceBBox(appearance: PdfStream): {
-    x: number;
-    y: number;
-    width: number;
-    height: number;
-  } {
-    const [bx1, by1, bx2, by2] = this.getAppearanceBBox(appearance);
-
-    // Get the appearance's Matrix (if any)
-    const matrix = this.getAppearanceMatrix(appearance);
-
-    if (matrix.isIdentity()) {
-      // No transformation - return BBox as-is
-      return {
-        x: bx1,
-        y: by1,
-        width: bx2 - bx1,
-        height: by2 - by1,
-      };
-    }
-
-    // Transform all four corners of the BBox
-    const corners = [
-      matrix.transformPoint(bx1, by1), // bottom-left
-      matrix.transformPoint(bx2, by1), // bottom-right
-      matrix.transformPoint(bx2, by2), // top-right
-      matrix.transformPoint(bx1, by2), // top-left
-    ];
-
-    // Find the bounding box of transformed corners
-    const xs = corners.map(p => p.x);
-    const ys = corners.map(p => p.y);
-    const minX = Math.min(...xs);
-    const maxX = Math.max(...xs);
-    const minY = Math.min(...ys);
-    const maxY = Math.max(...ys);
-
-    return {
-      x: minX,
-      y: minY,
-      width: maxX - minX,
-      height: maxY - minY,
-    };
-  }
-
-  /**
-   * Get the appearance stream's transformation matrix.
-   */
-  private getAppearanceMatrix(appearance: PdfStream): Matrix {
-    const matrixArray = appearance.getArray("Matrix", this.registry.resolve.bind(this.registry));
-
-    if (!matrixArray || matrixArray.length < 6) {
-      return Matrix.identity();
-    }
-
-    const [a, b, c, d, e, f] = matrixArray
-      .toArray()
-      .map(item => (item instanceof PdfNumber ? item.value : 0));
-
-    return new Matrix(a ?? 0, b ?? 0, c ?? 0, d ?? 0, e ?? 0, f ?? 0);
-  }
-
-  /**
-   * Get appearance BBox, with fallback.
-   */
-  private getAppearanceBBox(appearance: PdfStream): [number, number, number, number] {
-    // PdfStream extends PdfDict, so we call getArray directly
-    const bbox = appearance.getArray("BBox", this.registry.resolve.bind(this.registry));
-
-    if (!bbox || bbox.length < 4) {
-      return [0, 0, 1, 1]; // Fallback
-    }
-
-    const [x1, y1, x2, y2] = bbox
-      .toArray()
-      .map(item => (item instanceof PdfNumber ? item.value : 0));
-
-    return [x1 ?? 0, y1 ?? 0, x2 ?? 0, y2 ?? 0];
   }
 
   /**

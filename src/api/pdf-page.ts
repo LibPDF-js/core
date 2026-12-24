@@ -67,6 +67,14 @@ import {
 import { TerminalField } from "#src/document/forms/fields/base";
 import type { WidgetAnnotation } from "#src/document/forms/widget-annotation";
 import {
+  addResource,
+  findInheritedPageAttribute,
+  getInheritedPageResources,
+  getOrCreatePageResources,
+  uniqueResourceName,
+  type ResourceCategory,
+} from "#src/document/page-attributes";
+import {
   drawCircleOps,
   drawEllipseOps,
   drawLineOps,
@@ -114,11 +122,13 @@ import {
   showText,
 } from "#src/helpers/operators";
 import * as operatorHelpers from "#src/helpers/operators";
+import { intersectRect, parseRect, type RectCorners, rectToBounds } from "#src/helpers/rect";
 import type { PDFImage } from "#src/images/pdf-image";
 import { PdfArray } from "#src/objects/pdf-array";
 import { PdfDict } from "#src/objects/pdf-dict";
 import { PdfName } from "#src/objects/pdf-name";
 import { PdfNumber } from "#src/objects/pdf-number";
+import type { PdfObject } from "#src/objects/pdf-object";
 import { PdfRef } from "#src/objects/pdf-ref";
 import { PdfStream } from "#src/objects/pdf-stream";
 import { PdfString } from "#src/objects/pdf-string";
@@ -251,96 +261,87 @@ export class PDFPage {
    * Get the MediaBox (page boundary).
    *
    * Returns the effective MediaBox, accounting for inheritance from parent pages.
-   * If no MediaBox is found, returns a default US Letter size.
+   * If no valid MediaBox is found, returns a default US Letter size.
    */
   getMediaBox(): Rectangle {
-    return this.getBox("MediaBox") ?? { x: 0, y: 0, width: 612, height: 792 };
+    return rectToBounds(this.getMediaBoxCorners());
   }
 
   /**
    * Get the CropBox (visible region).
    *
-   * Falls back to MediaBox if CropBox is not defined.
+   * Clipped to the MediaBox, falling back to it if missing or disjoint. This
+   * is the region viewers display, and what `width`/`height` measure.
    */
   getCropBox(): Rectangle {
-    return this.getBox("CropBox") ?? this.getMediaBox();
+    return rectToBounds(this.getClippedBox("CropBox") ?? this.getMediaBoxCorners());
   }
 
   /**
    * Get the BleedBox (printing bleed area).
    *
-   * Falls back to CropBox if BleedBox is not defined.
+   * Clipped to the MediaBox. Falls back to CropBox if BleedBox is not defined.
    */
   getBleedBox(): Rectangle {
-    return this.getBox("BleedBox") ?? this.getCropBox();
+    const box = this.getClippedBox("BleedBox");
+
+    return box ? rectToBounds(box) : this.getCropBox();
   }
 
   /**
    * Get the TrimBox (intended page dimensions after trimming).
    *
-   * Falls back to CropBox if TrimBox is not defined.
+   * Clipped to the MediaBox. Falls back to CropBox if TrimBox is not defined.
    */
   getTrimBox(): Rectangle {
-    return this.getBox("TrimBox") ?? this.getCropBox();
+    const box = this.getClippedBox("TrimBox");
+
+    return box ? rectToBounds(box) : this.getCropBox();
   }
 
   /**
    * Get the ArtBox (meaningful content area).
    *
-   * Falls back to CropBox if ArtBox is not defined.
+   * Clipped to the MediaBox. Falls back to CropBox if ArtBox is not defined.
    */
   getArtBox(): Rectangle {
-    return this.getBox("ArtBox") ?? this.getCropBox();
+    const box = this.getClippedBox("ArtBox");
+
+    return box ? rectToBounds(box) : this.getCropBox();
   }
 
   /**
-   * Page width in points (based on MediaBox).
+   * Page width in points (based on the CropBox).
    *
    * Accounts for page rotation - if rotated 90 or 270 degrees,
-   * returns the height of the MediaBox instead.
+   * returns the height of the CropBox instead.
    */
   get width(): number {
-    const box = this.getEffectiveBox();
+    const box = this.getCropBox();
     const rotation = this.rotation;
 
     if (rotation === 90 || rotation === 270) {
-      return Math.abs(box.height);
+      return box.height;
     }
 
-    return Math.abs(box.width);
+    return box.width;
   }
 
   /**
-   * Page height in points (based on MediaBox).
+   * Page height in points (based on the CropBox).
    *
    * Accounts for page rotation - if rotated 90 or 270 degrees,
-   * returns the width of the MediaBox instead.
+   * returns the width of the CropBox instead.
    */
   get height(): number {
-    const box = this.getEffectiveBox();
+    const box = this.getCropBox();
     const rotation = this.rotation;
 
     if (rotation === 90 || rotation === 270) {
-      return Math.abs(box.width);
+      return box.width;
     }
 
-    return Math.abs(box.height);
-  }
-
-  /**
-   * Get the effective box for dimension calculations.
-   *
-   * Returns CropBox if it's smaller than MediaBox, otherwise MediaBox.
-   */
-  private getEffectiveBox(): Rectangle {
-    const mediaBox = this.getMediaBox();
-    const cropBox = this.getCropBox();
-
-    if (cropBox.width < mediaBox.width || cropBox.height < mediaBox.height) {
-      return cropBox;
-    }
-
-    return mediaBox;
+    return box.height;
   }
 
   /**
@@ -367,7 +368,12 @@ export class PDFPage {
    * Page rotation in degrees (0, 90, 180, or 270).
    */
   get rotation(): 0 | 90 | 180 | 270 {
-    const rotate = this.dict.getNumber("Rotate", this.ctx.resolve.bind(this.ctx));
+    const rotate = findInheritedPageAttribute(
+      this.dict,
+      "Rotate",
+      this.ctx.resolve.bind(this.ctx),
+      value => (value instanceof PdfNumber ? value : null),
+    );
 
     if (rotate) {
       const value = rotate.value % 360;
@@ -395,10 +401,17 @@ export class PDFPage {
    * @param degrees - Rotation in degrees (must be 0, 90, 180, or 270)
    */
   setRotation(degrees: 0 | 90 | 180 | 270): void {
-    if (degrees === 0) {
-      this.dict.delete("Rotate");
-    } else {
+    if (degrees !== 0) {
       this.dict.set("Rotate", PdfNumber.of(degrees));
+
+      return;
+    }
+
+    this.dict.delete("Rotate");
+
+    // Override a rotation inherited from an ancestor /Pages node
+    if (this.rotation !== 0) {
+      this.dict.set("Rotate", PdfNumber.of(0));
     }
   }
 
@@ -407,24 +420,14 @@ export class PDFPage {
   // ─────────────────────────────────────────────────────────────────────────────
 
   /**
-   * Get the page's Resources dictionary.
+   * Get the page's Resources dictionary, for adding entries.
    *
-   * If Resources is a reference, it's dereferenced.
-   * If Resources doesn't exist or is inherited from a parent,
-   * a new empty dict is created on this page.
+   * Inherited resources are copied onto this page first; if there are none,
+   * an empty dict is created. The dictionary may be shared with other pages,
+   * so never replace existing entries.
    */
   getResources(): PdfDict {
-    let resources = this.dict.get("Resources", this.ctx.resolve.bind(this.ctx));
-
-    if (resources instanceof PdfDict) {
-      return resources;
-    }
-
-    resources = new PdfDict();
-
-    this.dict.set("Resources", resources);
-
-    return resources;
+    return getOrCreatePageResources(this.dict, this.ctx.resolve.bind(this.ctx));
   }
 
   // ─────────────────────────────────────────────────────────────────────────────
@@ -2358,34 +2361,13 @@ export class PDFPage {
    * Returns the name assigned to the XObject.
    */
   private addXObjectResource(ref: PdfRef): string {
-    const resources = this.getResources();
-    let xobjects = resources.get("XObject", this.ctx.resolve.bind(this.ctx));
-
-    if (!(xobjects instanceof PdfDict)) {
-      xobjects = new PdfDict();
-      resources.set("XObject", xobjects);
-    }
-
-    // Generate unique name
-    const name = this.generateUniqueName(xobjects, "Fm");
-    xobjects.set(name, ref);
-
-    return name;
-  }
-
-  /**
-   * Generate a unique name not already in the dictionary.
-   */
-  private generateUniqueName(dict: PdfDict, prefix: string): string {
-    let counter = 0;
-    let name = `${prefix}${counter}`;
-
-    while (dict.has(name)) {
-      counter++;
-      name = `${prefix}${counter}`;
-    }
-
-    return name;
+    return addResource({
+      resources: this.getResources(),
+      category: "XObject",
+      ref,
+      prefix: "Fm",
+      resolve: this.ctx.resolve.bind(this.ctx),
+    });
   }
 
   /**
@@ -2398,7 +2380,7 @@ export class PDFPage {
    * @param prefix - The name prefix (e.g., "F", "Im", "Sh")
    * @returns The resource name for use in operators
    */
-  private registerResource(ref: PdfRef, resourceType: string, prefix: string): string {
+  private registerResource(ref: PdfRef, resourceType: ResourceCategory, prefix: string): string {
     // Check cache for deduplication
     const cachedName = this._resourceCache.get(ref);
 
@@ -2406,30 +2388,14 @@ export class PDFPage {
       return cachedName;
     }
 
-    // Get or create the resource subdictionary
-    const resources = this.getResources();
-    let subdict = resources.get(resourceType, this.ctx.resolve.bind(this.ctx));
+    const name = addResource({
+      resources: this.getResources(),
+      category: resourceType,
+      ref,
+      prefix,
+      resolve: this.ctx.resolve.bind(this.ctx),
+    });
 
-    if (!(subdict instanceof PdfDict)) {
-      subdict = new PdfDict();
-      resources.set(resourceType, subdict);
-    }
-
-    // Check if this exact ref is already registered
-    for (const [existingName, value] of subdict) {
-      if (
-        value instanceof PdfRef &&
-        value.objectNumber === ref.objectNumber &&
-        value.generation === ref.generation
-      ) {
-        this._resourceCache.set(ref, existingName.value);
-        return existingName.value;
-      }
-    }
-
-    // Generate unique name and register
-    const name = this.generateUniqueName(subdict, prefix);
-    subdict.set(name, ref);
     this._resourceCache.set(ref, name);
 
     return name;
@@ -2607,36 +2573,48 @@ export class PDFPage {
     }
   }
 
+  private getMediaBoxCorners(): RectCorners {
+    return this.getBox("MediaBox") ?? [0, 0, 612, 792];
+  }
+
   /**
-   * Get a box (MediaBox, CropBox, etc.) from the page dictionary.
+   * PDF 32000-1 §14.11.2: boxes extending beyond the media box "are effectively
+   * reduced to their intersection with the media box".
    */
-  private getBox(name: string): Rectangle | null {
-    const box = this.dict.get(name, this.ctx.resolve.bind(this.ctx));
+  private getClippedBox(name: "CropBox" | "BleedBox" | "TrimBox" | "ArtBox"): RectCorners | null {
+    const box = this.getBox(name);
 
-    if (!(box instanceof PdfArray) || box.length < 4) {
-      return null;
-    }
+    return box ? intersectRect(box, this.getMediaBoxCorners()) : null;
+  }
 
-    const x1 = box.at(0);
-    const y1 = box.at(1);
-    const x2 = box.at(2);
-    const y2 = box.at(3);
+  /**
+   * Only MediaBox and CropBox are inheritable (PDF 1.7 Table 30). Malformed and
+   * zero-area boxes are ignored, as in pdf.js.
+   */
+  private getBox(
+    name: "MediaBox" | "CropBox" | "BleedBox" | "TrimBox" | "ArtBox",
+  ): RectCorners | null {
+    const resolve = this.ctx.resolve.bind(this.ctx);
 
-    if (
-      !(x1 instanceof PdfNumber) ||
-      !(y1 instanceof PdfNumber) ||
-      !(x2 instanceof PdfNumber) ||
-      !(y2 instanceof PdfNumber)
-    ) {
-      return null;
-    }
+    const accept = (value: PdfObject): RectCorners | null => {
+      const corners = parseRect(value, resolve);
 
-    return {
-      x: x1.value,
-      y: y1.value,
-      width: x2.value,
-      height: y2.value,
+      if (!corners) {
+        return null;
+      }
+
+      const [llx, lly, urx, ury] = corners;
+
+      return urx > llx && ury > lly ? corners : null;
     };
+
+    if (name === "MediaBox" || name === "CropBox") {
+      return findInheritedPageAttribute(this.dict, name, resolve, accept);
+    }
+
+    const value = this.dict.get(name, resolve);
+
+    return value ? accept(value) : null;
   }
 
   /**
@@ -2712,7 +2690,7 @@ export class PDFPage {
             BaseFont: PdfName.of(font),
           });
 
-      const fontName = this.generateUniqueName(fonts, "F");
+      const fontName = uniqueResourceName(fonts, "F");
       fonts.set(fontName, fontDict);
 
       return fontName;
@@ -2734,7 +2712,7 @@ export class PDFPage {
       }
 
       // Add font reference to page resources
-      const fontName = this.generateUniqueName(fonts, "F");
+      const fontName = uniqueResourceName(fonts, "F");
       fonts.set(fontName, fontRef);
 
       return fontName;
@@ -2928,34 +2906,11 @@ export class PDFPage {
   /**
    * Resolve the Resources dictionary, walking up the page tree if needed.
    *
-   * PDF pages can inherit Resources from parent Pages nodes (see PDF spec 7.7.3.4).
-   * This method checks the page first, then walks up the Parent chain.
+   * Unlike {@link getResources}, this never modifies the page.
+   *
+   * @internal Used by `PDF.embedPage()` and text extraction.
    */
-  private resolveInheritedResources(): PdfDict | null {
-    // Start with the page dict
-    let currentDict: PdfDict | null = this.dict;
-    const visited = new Set<PdfDict>();
-
-    while (currentDict && !visited.has(currentDict)) {
-      visited.add(currentDict);
-
-      // Check for Resources on the current node
-      const resources = currentDict.get("Resources", this.ctx.resolve.bind(this.ctx));
-
-      if (resources instanceof PdfDict) {
-        return resources;
-      }
-
-      // Walk up to the Parent node
-      const parent = currentDict.get("Parent", this.ctx.resolve.bind(this.ctx));
-
-      if (parent instanceof PdfDict) {
-        currentDict = parent;
-      } else {
-        break;
-      }
-    }
-
-    return null;
+  resolveInheritedResources(): PdfDict | null {
+    return getInheritedPageResources(this.dict, this.ctx.resolve.bind(this.ctx));
   }
 }

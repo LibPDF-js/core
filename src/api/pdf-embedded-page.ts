@@ -30,7 +30,7 @@ export class PDFEmbeddedPage {
   /** Reference to the Form XObject stream */
   readonly ref: PdfRef;
 
-  /** Original page bounding box */
+  /** Embedded region of the original page (its CropBox) */
   readonly box: Rectangle;
 
   /** Page width in points (rotation-adjusted) */

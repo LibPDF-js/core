@@ -1849,6 +1849,8 @@ export class PDF {
    * `page.drawPage()`. This is useful for watermarks, letterheads,
    * backgrounds, and page overlays.
    *
+   * The visible region of the page (its CropBox) is embedded.
+   *
    * @param source - The source PDF document
    * @param pageIndex - The page index to embed (0-based)
    * @returns A PDFEmbeddedPage that can be drawn with page.drawPage()
@@ -1879,7 +1881,7 @@ export class PDF {
     // Copy resources from source to dest
     const copier = new ObjectCopier(source, this, { includeAnnotations: false });
 
-    const srcResources = srcPage.dict.getDict("Resources", source.getObject.bind(source));
+    const srcResources = srcPage.resolveInheritedResources();
 
     let resources: PdfDict;
 
@@ -1892,8 +1894,8 @@ export class PDF {
       resources = new PdfDict();
     }
 
-    // Get the MediaBox
-    const mediaBox = srcPage.getMediaBox();
+    // The visible region, as PDFBox does, so the BBox matches width/height.
+    const box = srcPage.getCropBox();
 
     // Create Form XObject
     const formXObject = PdfStream.fromDict(
@@ -1902,10 +1904,10 @@ export class PDF {
         Subtype: PdfName.of("Form"),
         FormType: PdfNumber.of(1),
         BBox: new PdfArray([
-          PdfNumber.of(mediaBox.x),
-          PdfNumber.of(mediaBox.y),
-          PdfNumber.of(mediaBox.x + mediaBox.width),
-          PdfNumber.of(mediaBox.y + mediaBox.height),
+          PdfNumber.of(box.x),
+          PdfNumber.of(box.y),
+          PdfNumber.of(box.x + box.width),
+          PdfNumber.of(box.y + box.height),
         ]),
         Resources: resources,
       },
@@ -1914,7 +1916,7 @@ export class PDF {
 
     const ref = this.register(formXObject);
 
-    return new PDFEmbeddedPage(ref, mediaBox, srcPage.width, srcPage.height);
+    return new PDFEmbeddedPage(ref, box, srcPage.width, srcPage.height);
   }
 
   /**

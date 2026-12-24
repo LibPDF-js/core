@@ -343,4 +343,72 @@ endcmap`),
       expect(cmap.toUnicodeBytes(new Uint8Array([0x00, 0x02]))).toBe(" ");
     });
   });
+
+  describe("literal strings", () => {
+    const parse = (source: string) => parseCMap(new TextEncoder().encode(source));
+
+    it("handles escaped parentheses", () => {
+      const cmap = parse(
+        `/CIDSystemInfo << /Registry (\\(Adobe\\)) /Ordering (\\(UCS\\)) /Supplement 0 >> def
+1 beginbfchar <01> <0041> endbfchar endcmap`,
+      );
+
+      expect(cmap.registry).toBe("(Adobe)");
+      expect(cmap.ordering).toBe("(UCS)");
+      expect(cmap.supplement).toBe(0);
+      expect(cmap.toUnicodeBytes(new Uint8Array([0x01]))).toBe("A");
+    });
+
+    it("handles balanced nested parentheses", () => {
+      const cmap = parse(
+        `/CIDSystemInfo << /Registry (A(do)be) /Ordering ((UCS)) /Supplement 0 >> def
+1 beginbfchar <01> <0041> endbfchar endcmap`,
+      );
+
+      expect(cmap.registry).toBe("A(do)be");
+      expect(cmap.ordering).toBe("(UCS)");
+      expect(cmap.toUnicodeBytes(new Uint8Array([0x01]))).toBe("A");
+    });
+
+    it("decodes escape sequences", () => {
+      const cmap = parse(
+        `/Registry (a\\\\b\\n\\101\\7c\\
+d\\q) def
+1 beginbfchar <01> <0041> endbfchar endcmap`,
+      );
+
+      expect(cmap.registry).toBe("a\\b\nA\u0007cdq");
+      expect(cmap.toUnicodeBytes(new Uint8Array([0x01]))).toBe("A");
+    });
+
+    it("stops at end of data for an unterminated string", () => {
+      const cmap = parse(`1 beginbfchar <01> <0041> endbfchar /Registry (Adobe`);
+
+      expect(cmap.registry).toBe("Adobe");
+      expect(cmap.toUnicodeBytes(new Uint8Array([0x01]))).toBe("A");
+    });
+  });
+
+  describe("stray delimiters", () => {
+    it.each([")", "}", "{", "))", ") }"])("skips stray %j", stray => {
+      const cmap = parseCMap(
+        new TextEncoder().encode(
+          `begincmap ${stray} 1 beginbfchar <01> <0041> endbfchar ${stray}
+1 beginbfchar <02> <0042> endbfchar endcmap`,
+        ),
+      );
+
+      expect(cmap.toUnicodeBytes(new Uint8Array([0x01]))).toBe("A");
+      expect(cmap.toUnicodeBytes(new Uint8Array([0x02]))).toBe("B");
+    });
+
+    it("skips a stray delimiter inside an array", () => {
+      const cmap = parseCMap(
+        new TextEncoder().encode(`1 beginbfrange <01> <02> [<0041> ) <0042>] endbfrange endcmap`),
+      );
+
+      expect(cmap.toUnicodeBytes(new Uint8Array([0x01]))).toBe("A");
+      expect(cmap.toUnicodeBytes(new Uint8Array([0x02]))).toBe("B");
+    });
+  });
 });
