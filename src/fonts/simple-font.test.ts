@@ -6,6 +6,16 @@ import { FontDescriptor } from "./font-descriptor";
 import { SimpleFont } from "./simple-font";
 import { ToUnicodeMap } from "./to-unicode";
 
+describe("WinAnsiEncoding", () => {
+  it("encodes bullets with the assigned WinAnsi code", () => {
+    const encoding = WinAnsiEncoding.instance;
+
+    expect(encoding.encode("•")).toEqual([0x95]);
+    expect(encoding.getCode(0x2022)).toBe(0x95);
+    expect(encoding.getUnicode(0x9d)).toBe(0x2022);
+  });
+});
+
 describe("SimpleFont", () => {
   describe("constructor defaults", () => {
     it("should create with minimal options", () => {
