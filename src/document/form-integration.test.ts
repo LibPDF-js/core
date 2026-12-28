@@ -7,6 +7,7 @@
  */
 
 import { PDF } from "#src/api/pdf";
+import { getFontMetrics, resolveAppearanceFont } from "#src/document/forms/appearance-utils";
 import { DropdownField } from "#src/document/forms/fields/choice-fields";
 import { loadFixture, saveTestOutput } from "#src/test-utils";
 import { describe, expect, it } from "vitest";
@@ -843,6 +844,35 @@ describe("Form Integration: Edge Cases", () => {
 
     console.log(`  -> Output: ${outputPath}`);
     expect(savedBytes.length).toBeGreaterThan(0);
+  });
+
+  it("centers comb field text without adding font descent", async () => {
+    const pdfBytes = await loadFixture("forms", "with_combed_fields.pdf");
+    const pdf = await PDF.load(pdfBytes);
+    const form = pdf.getForm();
+    expect(form).not.toBeNull();
+
+    const field = form!.getTextFields().find(f => f.isComb && !f.isReadOnly());
+    expect(field).toBeDefined();
+
+    const value = "1".repeat(field!.maxLength ?? 1);
+    field!.setValue(value);
+    field!.setFontSize(12);
+    form!.updateAppearances();
+
+    const widget = field!.getWidgets()[0];
+    const appearance = widget.getNormalAppearance();
+    expect(appearance).not.toBeNull();
+
+    const streamContent = new TextDecoder().decode(appearance!.getDecodedData());
+    const textPosition = streamContent.match(/(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s+Td/);
+    expect(textPosition).not.toBeNull();
+
+    const font = resolveAppearanceFont(form!.acroForm(), field!, value);
+    const metrics = getFontMetrics(font);
+    const expectedY = (widget.height - metrics.capHeight * 12) / 2;
+
+    expect(Number(textPosition![2])).toBeCloseTo(expectedY, 3);
   });
 
   it("reuses valid registered existing fonts for appearance generation", async () => {
