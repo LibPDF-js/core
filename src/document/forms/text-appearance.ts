@@ -73,8 +73,10 @@ export function generateTextAppearance(
     [width, height] = [height, width];
   }
 
-  // Resolve font
-  const font = resolveAppearanceFont(ctx.acroForm, field, value, existingStyle?.fontName);
+  // Resolve font. Multiline fields split the value into lines before encoding,
+  // so line breaks themselves do not need a glyph in the selected font.
+  const fontCheckText = field.isMultiline ? value.replace(/[\r\n]/g, "") : value;
+  const font = resolveAppearanceFont(ctx.acroForm, field, fontCheckText, existingStyle?.fontName);
   const { name: fontName, counter } = getFontResourceName(ctx, font);
   ctx.fontNameCounter = counter;
 
