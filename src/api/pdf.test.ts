@@ -721,6 +721,25 @@ describe("PDF", () => {
     });
   });
 
+  describe("embedJpeg", () => {
+    it("inverts Adobe CMYK JPEGs", async () => {
+      const pdf = PDF.create();
+      const image = pdf.embedJpeg(await loadFixture("images", "red-cmyk.jpg"));
+      const stream = pdf.getObject(image.ref) as PdfDict;
+      const decode = stream.getArray("Decode")?.toArray();
+
+      expect(decode?.map(n => (n as PdfNumber).value)).toEqual([1, 0, 1, 0, 1, 0, 1, 0]);
+    });
+
+    it("adds no Decode to RGB JPEGs", async () => {
+      const pdf = PDF.create();
+      const image = pdf.embedJpeg(await loadFixture("images", "red-square.jpg"));
+      const stream = pdf.getObject(image.ref) as PdfDict;
+
+      expect(stream.has("Decode")).toBe(false);
+    });
+  });
+
   describe("embedPage and drawPage", () => {
     it("embeds a page from another document", async () => {
       const destBytes = await loadFixture("basic", "rot0.pdf");
