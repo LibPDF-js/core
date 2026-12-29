@@ -334,6 +334,24 @@ describe("PDF", () => {
       expect(text).toContain("/Prev ");
     });
 
+    it("incremental save does not reuse an xref stream's object number missing from its own index", async () => {
+      const bytes = buildXRefStreamPdfWithoutSelfEntry();
+      const pdf = await PDF.load(bytes);
+
+      const ref = pdf.register(new PdfDict());
+
+      // Object 4 is the xref stream; /Size 5 counts it even though /Index omits it
+      expect(ref.objectNumber).toBe(5);
+
+      const saved = await pdf.save({ incremental: true });
+      const appendedSection = new TextDecoder().decode(saved.slice(bytes.length));
+      const redefined = [...appendedSection.matchAll(/(\d+) 0 obj/g)].map(match =>
+        Number(match[1]),
+      );
+
+      expect(redefined).not.toContain(4);
+    });
+
     it("save falls back to full when incremental not possible", async () => {
       const bytes = await loadFixture("basic", "rot0.pdf");
       const pdf = await PDF.load(bytes);
@@ -1783,3 +1801,37 @@ describe("PDF", () => {
     });
   });
 });
+
+/**
+ * Build a PDF whose xref stream (object 4, /Size 5) omits its own entry from /Index.
+ */
+function buildXRefStreamPdfWithoutSelfEntry(): Uint8Array {
+  const encoder = new TextEncoder();
+  const objects = [
+    "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
+    "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n",
+    "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>\nendobj\n",
+  ];
+
+  let body = "%PDF-1.7\n";
+  const offsets: number[] = [];
+
+  for (const object of objects) {
+    offsets.push(body.length);
+    body += object;
+  }
+
+  const xrefOffset = body.length;
+  const rows = [0, 0, 0, 255];
+
+  for (const offset of offsets) {
+    rows.push(1, (offset >> 8) & 0xff, offset & 0xff, 0);
+  }
+
+  const head = encoder.encode(
+    `${body}4 0 obj\n<< /Type /XRef /Size 5 /W [1 2 1] /Index [0 4] /Root 1 0 R /Length ${rows.length} >>\nstream\n`,
+  );
+  const tail = encoder.encode(`\nendstream\nendobj\nstartxref\n${xrefOffset}\n%%EOF\n`);
+
+  return new Uint8Array([...head, ...rows, ...tail]);
+}

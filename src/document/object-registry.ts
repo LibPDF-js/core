@@ -45,13 +45,15 @@ export class ObjectRegistry {
    * Create a new registry.
    *
    * @param xref - The xref table from parsing (used to determine next object number)
+   * @param size - The trailer's /Size. An xref stream may omit its own entry, so
+   *   numbering also starts no lower than this to avoid reusing that object number.
    */
-  constructor(xref?: Map<number, XRefEntry>) {
+  constructor(xref?: Map<number, XRefEntry>, size = 0) {
     if (xref && xref.size > 0) {
-      this._nextObjNum = max(xref.keys()) + 1;
+      this._nextObjNum = Math.max(max(xref.keys()) + 1, size);
     } else {
       // Start from 1 (0 is reserved for free list head)
-      this._nextObjNum = 1;
+      this._nextObjNum = Math.max(1, size);
     }
   }
 
