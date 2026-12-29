@@ -52,7 +52,7 @@ import {
   type ValidationDataOptions,
   type ValidationDataResult,
 } from "#src/signatures/types";
-import { escapePdfString, hashData } from "#src/signatures/utils";
+import { hashData } from "#src/signatures/utils";
 
 import type { PDF } from "./pdf";
 
@@ -156,15 +156,15 @@ export class PDFSignature {
     signatureDict.set("M", PdfString.fromString(formatPdfDate(resolved.signingTime)));
 
     if (resolved.reason) {
-      signatureDict.set("Reason", PdfString.fromString(escapePdfString(resolved.reason)));
+      signatureDict.set("Reason", PdfString.fromString(resolved.reason));
     }
 
     if (resolved.location) {
-      signatureDict.set("Location", PdfString.fromString(escapePdfString(resolved.location)));
+      signatureDict.set("Location", PdfString.fromString(resolved.location));
     }
 
     if (resolved.contactInfo) {
-      signatureDict.set("ContactInfo", PdfString.fromString(escapePdfString(resolved.contactInfo)));
+      signatureDict.set("ContactInfo", PdfString.fromString(resolved.contactInfo));
     }
 
     const signatureRef = this.pdf.context.registry.register(signatureDict);
