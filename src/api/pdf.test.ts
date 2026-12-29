@@ -1461,8 +1461,8 @@ describe("PDF", () => {
       it("sets default metadata values", () => {
         const pdf = PDF.create();
 
-        expect(pdf.getTitle()).toBe("Untitled");
-        expect(pdf.getAuthor()).toBe("Unknown");
+        expect(pdf.getTitle()).toBeUndefined();
+        expect(pdf.getAuthor()).toBeUndefined();
         expect(pdf.getCreator()).toBe("@libpdf/core");
         expect(pdf.getProducer()).toBe("@libpdf/core");
         expect(pdf.getCreationDate()).toBeInstanceOf(Date);
@@ -1674,6 +1674,22 @@ describe("PDF", () => {
     });
 
     describe("round-trip", () => {
+      it("first metadata setter does not add placeholders to a document without Info", async () => {
+        const noInfo = PDF.create();
+        noInfo.addPage();
+        noInfo.context.info.trailer.delete("Info");
+
+        const loaded = await PDF.load(await noInfo.save());
+        loaded.setCreator("Report Generator");
+
+        const saved = await loaded.save();
+        const reloaded = await PDF.load(saved);
+
+        expect(reloaded.getTitle()).toBeUndefined();
+        expect(reloaded.getAuthor()).toBeUndefined();
+        expect(reloaded.getCreator()).toBe("Report Generator");
+      });
+
       it("metadata survives save/load cycle", async () => {
         const pdf = PDF.create();
         const date = new Date("2024-05-10T16:30:00Z");
