@@ -68,6 +68,7 @@ export function parsePng(bytes: Uint8Array): PngData {
 
   let offset = 8; // Skip signature
   let info: PngInfo | null = null;
+  let interlaced = false;
   let palette: Uint8Array | null = null;
   let transparency: Uint8Array | null = null;
   const idatChunks: Uint8Array[] = [];
@@ -89,6 +90,7 @@ export function parsePng(bytes: Uint8Array): PngData {
 
     if (type === IHDR) {
       info = parseIHDR(data);
+      interlaced = data[12] === 1;
     } else if (type === PLTE) {
       palette = data;
     } else if (type === tRNS) {
@@ -112,8 +114,11 @@ export function parsePng(bytes: Uint8Array): PngData {
   // Decompress with pako
   const rawData = inflate(compressedData);
 
-  // Unfilter and extract pixel data
-  const { pixels, alpha } = unfilterAndExtract(rawData, info, palette, transparency);
+  // Unfilter and extract pixel data. Interlace method 1 (Adam7) is reassembled
+  // into one image first; everything then comes out as 8-bit samples.
+  const { pixels, alpha } = unfilterAndExtract(rawData, info, palette, transparency, interlaced);
+
+  info.bitDepth = 8;
 
   return { info, pixels, alpha };
 }
@@ -154,8 +159,8 @@ function parseIHDR(data: Uint8Array): PngInfo {
     throw new Error(`Unsupported PNG filter method: ${filterMethod}`);
   }
 
-  if (interlaceMethod !== 0) {
-    throw new Error("Interlaced PNG images are not supported");
+  if (interlaceMethod > 1) {
+    throw new Error(`Unsupported PNG interlace method: ${interlaceMethod}`);
   }
 
   // Determine if has alpha and components
@@ -204,53 +209,151 @@ function parseIHDR(data: Uint8Array): PngInfo {
 /**
  * Unfilter PNG data and extract pixels/alpha.
  */
-function unfilterAndExtract(
-  data: Uint8Array,
-  info: PngInfo,
-  palette: Uint8Array | null,
-  transparency: Uint8Array | null,
-): { pixels: Uint8Array; alpha?: Uint8Array } {
-  const { width, height, colorType, bitDepth } = info;
-
-  // Calculate bytes per pixel and row
-  let bytesPerPixel: number;
-
+/** Samples packed into one pixel, before alpha is split off. */
+function samplesPerPixel(colorType: number): number {
   switch (colorType) {
     case 0: // Grayscale
-      bytesPerPixel = Math.ceil(bitDepth / 8);
-      break;
-    case 2: // RGB
-      bytesPerPixel = 3 * Math.ceil(bitDepth / 8);
-      break;
     case 3: // Indexed
-      bytesPerPixel = 1;
-      break;
+      return 1;
+    case 2: // RGB
+      return 3;
     case 4: // Grayscale + Alpha
-      bytesPerPixel = 2 * Math.ceil(bitDepth / 8);
-      break;
+      return 2;
     case 6: // RGBA
-      bytesPerPixel = 4 * Math.ceil(bitDepth / 8);
-      break;
+      return 4;
     default:
       throw new Error(`Unsupported color type: ${colorType}`);
   }
+}
 
-  const rowBytes = 1 + Math.ceil((width * bytesPerPixel * 8) / 8); // +1 for filter byte
-  const stride = rowBytes - 1; // Bytes per row excluding filter byte
+/**
+ * Unfilter one rectangular image.
+ *
+ * Samples below 8 bits share a byte, and each scanline starts on a fresh byte
+ * even when the row does not fill its last byte. The filter step size is one
+ * byte whenever a pixel takes less than that.
+ */
+function unfilterImage(
+  data: Uint8Array,
+  width: number,
+  height: number,
+  colorType: number,
+  bitDepth: number,
+): Uint8Array {
+  const bitsPerPixel = samplesPerPixel(colorType) * bitDepth;
+  const filterStep = Math.max(1, Math.floor(bitsPerPixel / 8));
+  const stride = Math.ceil((width * bitsPerPixel) / 8);
+  const rowBytes = stride + 1; // The first byte of each scanline is the filter type.
 
-  // Unfilter
   const unfiltered = new Uint8Array(height * stride);
   let prevRow = new Uint8Array(stride);
 
   for (let y = 0; y < height; y++) {
     const rowStart = y * rowBytes;
     const filterType = data[rowStart];
-    const currentRow = data.subarray(rowStart + 1, rowStart + rowBytes);
+
+    if (filterType === undefined) {
+      throw new Error("Invalid PNG: truncated scanline");
+    }
+
+    const currentRow = data.subarray(rowStart + 1, rowStart + 1 + stride);
     const outputRow = unfiltered.subarray(y * stride, (y + 1) * stride);
 
-    unfilterRow(filterType, currentRow, prevRow, outputRow, bytesPerPixel);
-    prevRow = outputRow.slice();
+    unfilterRow(filterType, currentRow, prevRow, outputRow, filterStep);
+    prevRow = new Uint8Array(stride);
+    prevRow.set(outputRow);
   }
+
+  return unfiltered;
+}
+
+/** Adam7 pass sizes, in the order the compressed data stores them. */
+const ADAM7_X_ORIGINS = [0, 4, 0, 2, 0, 1, 0];
+const ADAM7_Y_ORIGINS = [0, 0, 4, 0, 2, 0, 1];
+const ADAM7_X_STEPS = [8, 8, 4, 4, 2, 2, 1];
+const ADAM7_Y_STEPS = [8, 8, 8, 4, 4, 2, 2];
+
+/**
+ * Rebuild an Adam7 image into one non-interlaced image.
+ *
+ * Each pass is its own small image with its own scanlines, so it is unfiltered
+ * on its own and then copied into the pixels it covers.
+ */
+function deinterlaceAdam7(
+  data: Uint8Array,
+  width: number,
+  height: number,
+  colorType: number,
+  bitDepth: number,
+): Uint8Array {
+  const bitsPerPixel = samplesPerPixel(colorType) * bitDepth;
+  const output = new Uint8Array(height * Math.ceil((width * bitsPerPixel) / 8));
+  let offset = 0;
+
+  for (let pass = 0; pass < 7; pass++) {
+    const passWidth = Math.ceil((width - ADAM7_X_ORIGINS[pass]) / ADAM7_X_STEPS[pass]);
+    const passHeight = Math.ceil((height - ADAM7_Y_ORIGINS[pass]) / ADAM7_Y_STEPS[pass]);
+
+    if (passWidth <= 0 || passHeight <= 0) {
+      continue;
+    }
+
+    const passBytes = passHeight * (Math.ceil((passWidth * bitsPerPixel) / 8) + 1);
+    const passData = unfilterImage(
+      data.subarray(offset, offset + passBytes),
+      passWidth,
+      passHeight,
+      colorType,
+      bitDepth,
+    );
+    offset += passBytes;
+
+    const passStride = Math.ceil((passWidth * bitsPerPixel) / 8);
+    const outputStride = Math.ceil((width * bitsPerPixel) / 8);
+
+    for (let passY = 0; passY < passHeight; passY++) {
+      for (let passX = 0; passX < passWidth; passX++) {
+        const imageX = ADAM7_X_ORIGINS[pass] + passX * ADAM7_X_STEPS[pass];
+        const imageY = ADAM7_Y_ORIGINS[pass] + passY * ADAM7_Y_STEPS[pass];
+        const sourceBit = passY * passStride * 8 + passX * bitsPerPixel;
+        const targetBit = imageY * outputStride * 8 + imageX * bitsPerPixel;
+        copyBits(passData, sourceBit, output, targetBit, bitsPerPixel);
+      }
+    }
+  }
+
+  return output;
+}
+
+/** Copy a run of bits that may start mid-byte. */
+function copyBits(
+  source: Uint8Array,
+  sourceBit: number,
+  target: Uint8Array,
+  targetBit: number,
+  count: number,
+): void {
+  for (let bit = 0; bit < count; bit++) {
+    const sourceByte = source[(sourceBit + bit) >> 3];
+    const value = (sourceByte >> (7 - ((sourceBit + bit) & 7))) & 1;
+    const targetIndex = (targetBit + bit) >> 3;
+    const shift = 7 - ((targetBit + bit) & 7);
+    target[targetIndex] = (target[targetIndex] & ~(1 << shift)) | (value << shift);
+  }
+}
+
+function unfilterAndExtract(
+  data: Uint8Array,
+  info: PngInfo,
+  palette: Uint8Array | null,
+  transparency: Uint8Array | null,
+  interlaced: boolean,
+): { pixels: Uint8Array; alpha?: Uint8Array } {
+  const { width, height, colorType, bitDepth } = info;
+
+  const unfiltered = interlaced
+    ? deinterlaceAdam7(data, width, height, colorType, bitDepth)
+    : unfilterImage(data, width, height, colorType, bitDepth);
 
   // Extract pixels and alpha based on color type
   if (colorType === 3) {
@@ -259,20 +362,27 @@ function unfilterAndExtract(
       throw new Error("Invalid PNG: missing palette for indexed image");
     }
 
-    return expandIndexed(unfiltered, width, height, palette, transparency);
+    return expandIndexed(unfiltered, width, height, bitDepth, palette, transparency);
   }
 
   if (colorType === 4) {
     // Grayscale + Alpha - separate alpha channel
-    return separateGrayAlpha(unfiltered, width, height);
+    return separateGrayAlpha(unfiltered, width, height, bitDepth);
   }
 
   if (colorType === 6) {
     // RGBA - separate alpha channel
-    return separateRgbAlpha(unfiltered, width, height);
+    return separateRgbAlpha(unfiltered, width, height, bitDepth);
   }
 
-  // Grayscale or RGB without alpha
+  // Grayscale or RGB without alpha. Samples below 8 bits are packed, and
+  // 16-bit samples are reduced to their high byte.
+  if (bitDepth !== 8 && !transparency) {
+    const channels = colorType === 2 ? 3 : 1;
+
+    return { pixels: to8Bit(unfiltered, width * height * channels, bitDepth, width * channels) };
+  }
+
   // Handle transparency chunk for simple transparency
   if (transparency) {
     if (colorType === 0) {
@@ -374,6 +484,7 @@ function expandIndexed(
   data: Uint8Array,
   width: number,
   height: number,
+  depth: number,
   palette: Uint8Array,
   transparency: Uint8Array | null,
 ): { pixels: Uint8Array; alpha?: Uint8Array } {
@@ -386,7 +497,7 @@ function expandIndexed(
   }
 
   for (let i = 0; i < width * height; i++) {
-    const idx = data[i];
+    const idx = readSample(data, i, depth, width);
     pixels[i * 3] = palette[idx * 3];
     pixels[i * 3 + 1] = palette[idx * 3 + 1];
     pixels[i * 3 + 2] = palette[idx * 3 + 2];
@@ -411,13 +522,14 @@ function separateGrayAlpha(
   data: Uint8Array,
   width: number,
   height: number,
+  depth: number,
 ): { pixels: Uint8Array; alpha: Uint8Array } {
   const pixels = new Uint8Array(width * height);
   const alpha = new Uint8Array(width * height);
 
   for (let i = 0; i < width * height; i++) {
-    pixels[i] = data[i * 2];
-    alpha[i] = data[i * 2 + 1];
+    pixels[i] = to8BitValue(readSample(data, i * 2, depth, width * 2), depth);
+    alpha[i] = to8BitValue(readSample(data, i * 2 + 1, depth, width * 2), depth);
   }
 
   return { pixels, alpha };
@@ -430,18 +542,85 @@ function separateRgbAlpha(
   data: Uint8Array,
   width: number,
   height: number,
+  depth: number,
 ): { pixels: Uint8Array; alpha: Uint8Array } {
   const pixels = new Uint8Array(width * height * 3);
   const alpha = new Uint8Array(width * height);
 
   for (let i = 0; i < width * height; i++) {
-    pixels[i * 3] = data[i * 4];
-    pixels[i * 3 + 1] = data[i * 4 + 1];
-    pixels[i * 3 + 2] = data[i * 4 + 2];
-    alpha[i] = data[i * 4 + 3];
+    pixels[i * 3] = to8BitValue(readSample(data, i * 4, depth, width * 4), depth);
+    pixels[i * 3 + 1] = to8BitValue(readSample(data, i * 4 + 1, depth, width * 4), depth);
+    pixels[i * 3 + 2] = to8BitValue(readSample(data, i * 4 + 2, depth, width * 4), depth);
+    alpha[i] = to8BitValue(readSample(data, i * 4 + 3, depth, width * 4), depth);
   }
 
   return { pixels, alpha };
+}
+
+/**
+ * Read one sample from packed scanlines.
+ *
+ * Below 8 bits the samples share bytes, most significant first, and a row that
+ * does not fill its last byte leaves those bits unused. The index is counted
+ * inside one row of `samplesPerRow`, so that padding is skipped. At 16 bits the
+ * sample is big-endian.
+ */
+function readSample(
+  data: Uint8Array,
+  index: number,
+  depth: number,
+  samplesPerRow = Number.POSITIVE_INFINITY,
+): number {
+  if (depth === 16) {
+    const offset = index * 2;
+
+    return ((data[offset] << 8) | data[offset + 1]) & 0xffff;
+  }
+
+  if (depth === 8) {
+    return data[index];
+  }
+
+  const row = Math.floor(index / samplesPerRow);
+  const column = index % samplesPerRow;
+  const bytesPerRow = Math.ceil((samplesPerRow * depth) / 8);
+  const bitIndex = row * bytesPerRow * 8 + column * depth;
+  const byte = data[bitIndex >> 3];
+  const shift = 8 - depth - (bitIndex & 7);
+
+  return (byte >> shift) & ((1 << depth) - 1);
+}
+
+/** Scale one sample to the 8-bit range the PDF image uses. */
+function to8BitValue(value: number, depth: number): number {
+  if (depth === 8) {
+    return value;
+  }
+
+  if (depth === 16) {
+    return (value >>> 8) & 0xff;
+  }
+
+  return Math.round((value * 255) / ((1 << depth) - 1));
+}
+
+/** Expand or reduce a run of samples so each one takes one byte. */
+function to8Bit(
+  data: Uint8Array,
+  sampleCount: number,
+  depth: number,
+  samplesPerRow = Number.POSITIVE_INFINITY,
+): Uint8Array {
+  // Copy first. The caller can hand back the same buffer the samples are read
+  // from, and a 16-bit row is longer than the 8-bit row it becomes.
+  const source = data.slice();
+  const pixels = new Uint8Array(sampleCount);
+
+  for (let i = 0; i < sampleCount; i++) {
+    pixels[i] = to8BitValue(readSample(source, i, depth, samplesPerRow), depth);
+  }
+
+  return pixels;
 }
 
 /**
@@ -457,24 +636,11 @@ function applyGrayTransparency(
   const alpha = new Uint8Array(width * height);
 
   for (let i = 0; i < width * height; i++) {
-    const value = bitDepth === 16 ? (data[i * 2] << 8) | data[i * 2 + 1] : data[i];
+    const value = readSample(data, i, bitDepth, width);
     alpha[i] = value === transparentValue ? 0 : 255;
   }
 
-  // For 16-bit, reduce to 8-bit
-  let pixels: Uint8Array;
-
-  if (bitDepth === 16) {
-    pixels = new Uint8Array(width * height);
-
-    for (let i = 0; i < width * height; i++) {
-      pixels[i] = data[i * 2];
-    }
-  } else {
-    pixels = data;
-  }
-
-  return { pixels, alpha };
+  return { pixels: to8Bit(data, width * height, bitDepth, width), alpha };
 }
 
 /**
@@ -492,39 +658,14 @@ function applyRgbTransparency(
   const alpha = new Uint8Array(width * height);
 
   for (let i = 0; i < width * height; i++) {
-    let r: number;
-    let g: number;
-    let b: number;
-
-    if (bitDepth === 16) {
-      r = (data[i * 6] << 8) | data[i * 6 + 1];
-      g = (data[i * 6 + 2] << 8) | data[i * 6 + 3];
-      b = (data[i * 6 + 4] << 8) | data[i * 6 + 5];
-    } else {
-      r = data[i * 3];
-      g = data[i * 3 + 1];
-      b = data[i * 3 + 2];
-    }
+    const r = readSample(data, i * 3, bitDepth, width * 3);
+    const g = readSample(data, i * 3 + 1, bitDepth, width * 3);
+    const b = readSample(data, i * 3 + 2, bitDepth, width * 3);
 
     alpha[i] = r === tr && g === tg && b === tb ? 0 : 255;
   }
 
-  // For 16-bit, reduce to 8-bit
-  let pixels: Uint8Array;
-
-  if (bitDepth === 16) {
-    pixels = new Uint8Array(width * height * 3);
-
-    for (let i = 0; i < width * height; i++) {
-      pixels[i * 3] = data[i * 6];
-      pixels[i * 3 + 1] = data[i * 6 + 2];
-      pixels[i * 3 + 2] = data[i * 6 + 4];
-    }
-  } else {
-    pixels = data;
-  }
-
-  return { pixels, alpha };
+  return { pixels: to8Bit(data, width * height * 3, bitDepth, width * 3), alpha };
 }
 
 /**
