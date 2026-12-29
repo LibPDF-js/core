@@ -279,6 +279,15 @@ export class WinAnsiEncoding extends SimpleEncoding {
   readonly name = "WinAnsiEncoding";
   protected readonly toUnicode = WIN_ANSI_TO_UNICODE;
 
+  getCode(unicode: number): number | undefined {
+    // The other bullet mappings represent unassigned WinAnsi codes.
+    if (unicode === 0x2022) {
+      return 0x95;
+    }
+
+    return super.getCode(unicode);
+  }
+
   private static _instance: WinAnsiEncoding | null = null;
 
   static get instance(): WinAnsiEncoding {
