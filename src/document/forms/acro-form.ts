@@ -31,6 +31,39 @@ import { type FlattenOptions, FormFlattener } from "./form-flattener";
 import { type ExistingFont, type FormFont, parseExistingFont } from "./form-font";
 
 /**
+ * Whether a field has a value a viewer would show, but no appearance stream
+ * to show it with. Producers that set /NeedAppearances leave the drawing to
+ * the viewer, so flattening has to generate the stream or the value is lost.
+ */
+function fieldNeedsGeneratedAppearance(field: TerminalField): boolean {
+  if (field instanceof ButtonField) {
+    return false;
+  }
+
+  if (field instanceof TextField || field instanceof DropdownField) {
+    if (field.getValue() === "") {
+      return false;
+    }
+  } else if (field instanceof ListBoxField) {
+    if (field.getValue().length === 0) {
+      return false;
+    }
+  } else if (field instanceof CheckboxField) {
+    if (!field.isChecked()) {
+      return false;
+    }
+  } else if (field instanceof RadioField) {
+    if (field.getValue() === null) {
+      return false;
+    }
+  } else {
+    return false;
+  }
+
+  return field.getWidgets().some(widget => !widget.hasNormalAppearance());
+}
+
+/**
  * AcroForm represents a PDF's interactive form.
  */
 export class AcroForm implements AcroFormLike {
@@ -434,96 +467,34 @@ export class AcroForm implements AcroFormLike {
     const fields = this.getFields();
 
     for (const field of fields) {
-      if (!field.needsAppearanceUpdate) {
+      // A field loaded with a value but no appearance stream is never drawn,
+      // because nothing set needsAppearanceUpdate. Flattening then drops the
+      // value. Draw those, including read-only fields, which are otherwise
+      // skipped even when they have nothing to preserve.
+      const missingAppearance = fieldNeedsGeneratedAppearance(field);
+
+      if (!field.needsAppearanceUpdate && !missingAppearance) {
         continue;
       }
 
       // Skip read-only fields during regeneration (preserve existing appearance)
-      if (field.isReadOnly()) {
+      if (field.isReadOnly() && !missingAppearance) {
         field.needsAppearanceUpdate = false;
         continue;
       }
 
       const forceRegen = options.forceRegenerate ?? false;
 
-      if (field instanceof TextField) {
-        for (const widget of field.getWidgets()) {
-          // Extract existing styling before regenerating
-          // This preserves colors, fonts, borders from the original appearance
-          const existingAppearance = widget.getNormalAppearance();
-          const existingStyle = existingAppearance
-            ? extractAppearanceStyle(existingAppearance)
-            : undefined;
+      try {
+        this.generateFieldAppearance(generator, field, forceRegen);
+      } catch (error) {
+        // A value the font cannot draw used to disappear silently when the
+        // field was flattened. Say which field failed so the caller can fix it.
+        const reason = error instanceof Error ? error.message : String(error);
 
-          const stream = generator.generateTextAppearance(field, widget, existingStyle);
-
-          widget.setNormalAppearance(stream);
-        }
-      }
-
-      if (field instanceof CheckboxField) {
-        for (const widget of field.getWidgets()) {
-          const onValue = widget.getOnValue() ?? "Yes";
-
-          // Skip if all state appearances exist and not forcing regeneration
-          // Existing appearances are usually better than generated ones
-          if (!forceRegen && widget.hasAppearancesForStates([onValue, "Off"])) {
-            continue;
-          }
-
-          const { on, off } = generator.generateCheckboxAppearance(field, widget, onValue);
-
-          widget.setNormalAppearance(on, onValue);
-          widget.setNormalAppearance(off, "Off");
-        }
-      }
-
-      if (field instanceof RadioField) {
-        for (const widget of field.getWidgets()) {
-          const value = widget.getOnValue() ?? "Choice";
-
-          // Skip if all state appearances exist and not forcing regeneration
-          if (!forceRegen && widget.hasAppearancesForStates([value, "Off"])) {
-            continue;
-          }
-
-          const { selected, off } = generator.generateRadioAppearance(field, widget, value);
-
-          widget.setNormalAppearance(selected, value);
-          widget.setNormalAppearance(off, "Off");
-        }
-      }
-
-      if (field instanceof DropdownField) {
-        for (const widget of field.getWidgets()) {
-          // Skip if appearance exists and not forcing regeneration
-          if (!forceRegen && widget.hasNormalAppearance()) {
-            continue;
-          }
-
-          const stream = generator.generateDropdownAppearance(field, widget);
-
-          widget.setNormalAppearance(stream);
-        }
-      }
-
-      if (field instanceof ListBoxField) {
-        for (const widget of field.getWidgets()) {
-          // Skip if appearance exists and not forcing regeneration
-          if (!forceRegen && widget.hasNormalAppearance()) {
-            continue;
-          }
-
-          const stream = generator.generateListBoxAppearance(field, widget);
-
-          widget.setNormalAppearance(stream);
-        }
-      }
-
-      if (field instanceof ButtonField) {
-        // NEVER regenerate button appearances - they have custom artwork
-        // that we cannot faithfully reproduce. Button appearances are
-        // created by the PDF author and should be preserved.
+        throw new Error(`Cannot generate appearance for field "${field.name}": ${reason}`, {
+          cause: error,
+        });
       }
 
       field.needsAppearanceUpdate = false;
@@ -531,6 +502,96 @@ export class AcroForm implements AcroFormLike {
 
     // Clear NeedAppearances flag since we've generated them
     this.dict.delete("NeedAppearances");
+  }
+
+  /**
+   * Generate the appearance streams for one field, replacing only the streams
+   * that are missing unless regeneration is forced.
+   */
+  private generateFieldAppearance(
+    generator: AppearanceGenerator,
+    field: TerminalField,
+    forceRegen: boolean,
+  ): void {
+    if (field instanceof TextField) {
+      for (const widget of field.getWidgets()) {
+        // Extract existing styling before regenerating
+        // This preserves colors, fonts, borders from the original appearance
+        const existingAppearance = widget.getNormalAppearance();
+        const existingStyle = existingAppearance
+          ? extractAppearanceStyle(existingAppearance)
+          : undefined;
+
+        const stream = generator.generateTextAppearance(field, widget, existingStyle);
+
+        widget.setNormalAppearance(stream);
+      }
+    }
+
+    if (field instanceof CheckboxField) {
+      for (const widget of field.getWidgets()) {
+        const onValue = widget.getOnValue() ?? "Yes";
+
+        // Skip if all state appearances exist and not forcing regeneration
+        // Existing appearances are usually better than generated ones
+        if (!forceRegen && widget.hasAppearancesForStates([onValue, "Off"])) {
+          continue;
+        }
+
+        const { on, off } = generator.generateCheckboxAppearance(field, widget, onValue);
+
+        widget.setNormalAppearance(on, onValue);
+        widget.setNormalAppearance(off, "Off");
+      }
+    }
+
+    if (field instanceof RadioField) {
+      for (const widget of field.getWidgets()) {
+        const value = widget.getOnValue() ?? "Choice";
+
+        // Skip if all state appearances exist and not forcing regeneration
+        if (!forceRegen && widget.hasAppearancesForStates([value, "Off"])) {
+          continue;
+        }
+
+        const { selected, off } = generator.generateRadioAppearance(field, widget, value);
+
+        widget.setNormalAppearance(selected, value);
+        widget.setNormalAppearance(off, "Off");
+      }
+    }
+
+    if (field instanceof DropdownField) {
+      for (const widget of field.getWidgets()) {
+        // Skip if appearance exists and not forcing regeneration
+        if (!forceRegen && widget.hasNormalAppearance()) {
+          continue;
+        }
+
+        const stream = generator.generateDropdownAppearance(field, widget);
+
+        widget.setNormalAppearance(stream);
+      }
+    }
+
+    if (field instanceof ListBoxField) {
+      for (const widget of field.getWidgets()) {
+        // Skip if appearance exists and not forcing regeneration
+        if (!forceRegen && widget.hasNormalAppearance()) {
+          continue;
+        }
+
+        const stream = generator.generateListBoxAppearance(field, widget);
+
+        widget.setNormalAppearance(stream);
+      }
+    }
+
+    if (field instanceof ButtonField) {
+      // NEVER regenerate button appearances - they have custom artwork
+      // that we cannot faithfully reproduce. Button appearances are
+      // created by the PDF author and should be preserved.
+    }
   }
 
   /**
