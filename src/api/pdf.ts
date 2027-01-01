@@ -1076,7 +1076,7 @@ export class PDF {
       return undefined;
     }
 
-    return info.getString("Title")?.asString();
+    return info.getString("Title", this.ctx.resolve.bind(this.ctx))?.asString();
   }
 
   /**
@@ -1119,7 +1119,7 @@ export class PDF {
       return undefined;
     }
 
-    return info.getString("Author")?.asString();
+    return info.getString("Author", this.ctx.resolve.bind(this.ctx))?.asString();
   }
 
   /**
@@ -1154,7 +1154,7 @@ export class PDF {
       return undefined;
     }
 
-    return info.getString("Subject")?.asString();
+    return info.getString("Subject", this.ctx.resolve.bind(this.ctx))?.asString();
   }
 
   /**
@@ -1189,7 +1189,7 @@ export class PDF {
       return undefined;
     }
 
-    const keywordsStr = info.getString("Keywords");
+    const keywordsStr = info.getString("Keywords", this.ctx.resolve.bind(this.ctx));
 
     if (!keywordsStr) {
       return undefined;
@@ -1234,7 +1234,7 @@ export class PDF {
       return undefined;
     }
 
-    return info.getString("Creator")?.asString();
+    return info.getString("Creator", this.ctx.resolve.bind(this.ctx))?.asString();
   }
 
   /**
@@ -1269,7 +1269,7 @@ export class PDF {
       return undefined;
     }
 
-    return info.getString("Producer")?.asString();
+    return info.getString("Producer", this.ctx.resolve.bind(this.ctx))?.asString();
   }
 
   /**
@@ -1304,7 +1304,7 @@ export class PDF {
       return undefined;
     }
 
-    const dateStr = info.getString("CreationDate")?.asString();
+    const dateStr = info.getString("CreationDate", this.ctx.resolve.bind(this.ctx))?.asString();
 
     if (!dateStr) {
       return undefined;
@@ -1345,7 +1345,7 @@ export class PDF {
       return undefined;
     }
 
-    const dateStr = info.getString("ModDate")?.asString();
+    const dateStr = info.getString("ModDate", this.ctx.resolve.bind(this.ctx))?.asString();
 
     if (!dateStr) {
       return undefined;
@@ -1386,7 +1386,7 @@ export class PDF {
       return undefined;
     }
 
-    const trapped = info.getName("Trapped")?.value;
+    const trapped = info.getName("Trapped", this.ctx.resolve.bind(this.ctx))?.value;
 
     if (trapped === "True" || trapped === "False" || trapped === "Unknown") {
       return trapped;
