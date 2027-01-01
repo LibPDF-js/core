@@ -1712,6 +1712,36 @@ describe("PDF", () => {
         expect(loaded.getTitle()).toBe("日本語タイトル");
         expect(loaded.getAuthor()).toBe("著者名 🎉");
       });
+
+      it("reads all Info getters when entries are indirect objects", async () => {
+        const built = PDF.create();
+        built.addPage();
+        const infoRef = built.context.info.trailer.getRef("Info");
+        expect(infoRef).toBeDefined();
+        const info = built.getObject(infoRef!) as PdfDict;
+
+        info.set("Title", built.register(PdfString.fromString("Indirect Title")));
+        info.set("Author", built.register(PdfString.fromString("Indirect Author")));
+        info.set("Subject", built.register(PdfString.fromString("Indirect Subject")));
+        info.set("Keywords", built.register(PdfString.fromString("alpha beta gamma")));
+        info.set("Creator", built.register(PdfString.fromString("Indirect Creator")));
+        info.set("Producer", built.register(PdfString.fromString("Indirect Producer")));
+        info.set("CreationDate", built.register(PdfString.fromString("D:20260321084023Z")));
+        info.set("ModDate", built.register(PdfString.fromString("D:20260401120000Z")));
+        info.set("Trapped", built.register(PdfName.of("True")));
+
+        const loaded = await PDF.load(await built.save());
+
+        expect(loaded.getTitle()).toBe("Indirect Title");
+        expect(loaded.getAuthor()).toBe("Indirect Author");
+        expect(loaded.getSubject()).toBe("Indirect Subject");
+        expect(loaded.getKeywords()).toEqual(["alpha", "beta", "gamma"]);
+        expect(loaded.getCreator()).toBe("Indirect Creator");
+        expect(loaded.getProducer()).toBe("Indirect Producer");
+        expect(loaded.getCreationDate()?.toISOString()).toBe("2026-03-21T08:40:23.000Z");
+        expect(loaded.getModificationDate()?.toISOString()).toBe("2026-04-01T12:00:00.000Z");
+        expect(loaded.getTrapped()).toBe("True");
+      });
     });
 
     describe("loading PDFs with existing metadata", () => {
